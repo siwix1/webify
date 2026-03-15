@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Webify</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        #login {
+            margin-top: 15vh;
+            background: #16213e;
+            padding: 2rem;
+            border-radius: 12px;
+            width: 380px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+        }
+        #login h1 {
+            font-size: 1.5rem;
+            margin-bottom: 1.5rem;
+            text-align: center;
+        }
+        #login label {
+            display: block;
+            font-size: 0.85rem;
+            color: #aaa;
+            margin-bottom: 0.25rem;
+            margin-top: 0.75rem;
+        }
+        #login input {
+            width: 100%;
+            padding: 0.5rem 0.75rem;
+            border: 1px solid #333;
+            border-radius: 6px;
+            background: #0f3460;
+            color: #eee;
+            font-size: 0.95rem;
+        }
+        #login input:focus {
+            outline: none;
+            border-color: #e94560;
+        }
+        #login button {
+            width: 100%;
+            margin-top: 1.5rem;
+            padding: 0.6rem;
+            background: #e94560;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 1rem;
+            cursor: pointer;
+        }
+        #login button:hover { background: #c73652; }
+        #login button:disabled { background: #666; cursor: not-allowed; }
+        #status {
+            margin-top: 0.75rem;
+            text-align: center;
+            font-size: 0.85rem;
+            color: #aaa;
+        }
+        #desktop {
+            display: none;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: #000;
+        }
+        #desktop canvas {
+            display: block;
+            cursor: default;
+        }
+    </style>
+</head>
+<body>
+    <div id="login">
+        <h1>Webify</h1>
+        <label for="host">Hostname / IP</label>
+        <input type="text" id="host" placeholder="192.168.1.100" />
+        <label for="port">Port</label>
+        <input type="number" id="port" value="3389" />
+        <label for="user">Username</label>
+        <input type="text" id="user" placeholder="Administrator" />
+        <label for="pass">Password</label>
+        <input type="password" id="pass" />
+        <button id="connectBtn" onclick="connect()">Connect</button>
+        <div id="status"></div>
+    </div>
+
+    <div id="desktop">
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

@@ -23,18 +23,21 @@ type ConnectRequest struct {
 	Password string `json:"password"`
 	Width    int    `json:"width"`
 	Height   int    `json:"height"`
+	Program  string `json:"program"`
 }
 
 // InputEvent is sent by the client for keyboard/mouse input
 type InputEvent struct {
-	Type string `json:"type"` // "mouse" or "key"
+	Type string `json:"type"` // "mouse", "key", or "paste"
 	// Mouse fields
 	X     int `json:"x"`
 	Y     int `json:"y"`
 	Flags int `json:"flags"`
 	// Key fields
-	Code    int  `json:"code"`
-	Down    bool `json:"down"`
+	Code int  `json:"code"`
+	Down bool `json:"down"`
+	// Paste fields
+	Text string `json:"text"`
 }
 
 // Message types (first byte of binary WebSocket messages)
@@ -84,7 +87,7 @@ func HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Start RDP connection in background
 	go func() {
-		if err := session.Connect(req.Hostname, req.Port, req.Username, req.Password, req.Width, req.Height); err != nil {
+		if err := session.Connect(req.Hostname, req.Port, req.Username, req.Password, req.Width, req.Height, req.Program); err != nil {
 			log.Printf("RDP connection error: %v", err)
 			writeMu.Lock()
 			sendError(conn, err.Error())
@@ -106,6 +109,7 @@ func HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Start reading input from client
 	go func() {
+		defer session.Disconnect()
 		for {
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
@@ -115,8 +119,16 @@ func HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal(msg, &input); err != nil {
 				continue
 			}
-			// TODO: forward input to RDP session
-			_ = input
+			switch input.Type {
+			case "mouse":
+				session.SendMouse(input.Flags, input.X, input.Y)
+			case "key":
+				session.SendKey(input.Flags, input.Code)
+			case "paste":
+				for _, r := range input.Text {
+					session.SendUnicode(int(r))
+				}
+			}
 		}
 	}()
 

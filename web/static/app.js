@@ -19,6 +19,7 @@ function connect() {
     const port = parseInt(document.getElementById('port').value) || 3389;
     const user = document.getElementById('user').value.trim();
     const pass = document.getElementById('pass').value;
+    const program = document.getElementById('program').value.trim();
 
     if (!host || !user) {
         setStatus('Please fill in hostname and username');
@@ -41,7 +42,8 @@ function connect() {
             username: user,
             password: pass,
             width: window.innerWidth,
-            height: window.innerHeight
+            height: window.innerHeight,
+            program: program
         }));
         setStatus('Authenticating...');
     };
@@ -206,14 +208,38 @@ function setupInput() {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // Keyboard input
-    // Map browser key codes to RDP scan codes
+    // Only capture when desktop is visible, ignore repeats
+    // Track pressed keys to avoid duplicates
+    const pressedKeys = new Set();
+
     document.addEventListener('keydown', (e) => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (document.getElementById('desktop').style.display === 'none') return;
+        if (e.repeat) return;
+
+        // Intercept Cmd+V / Ctrl+V for clipboard paste
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') {
+            e.preventDefault();
+            navigator.clipboard.readText().then((text) => {
+                if (text) {
+                    ws.send(JSON.stringify({ type: 'paste', text: text }));
+                }
+            }).catch(() => {});
+            return;
+        }
+
+        // Intercept Cmd+C / Ctrl+C — let it pass to remote as Ctrl+C
+        // (copy from remote requires full cliprdr channel, not yet implemented)
+
         const scanCode = keyToScanCode(e);
         if (scanCode === null) return;
         e.preventDefault();
 
-        let flags = 0; // KBD_FLAGS_DOWN = 0 in RDP
+        // Prevent duplicate key-down
+        if (pressedKeys.has(scanCode)) return;
+        pressedKeys.add(scanCode);
+
+        let flags = 0;
         if (scanCode > 0xFF) {
             flags |= 0x0100; // KBDFLAGS_EXTENDED
         }
@@ -227,9 +253,12 @@ function setupInput() {
 
     document.addEventListener('keyup', (e) => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (document.getElementById('desktop').style.display === 'none') return;
         const scanCode = keyToScanCode(e);
         if (scanCode === null) return;
         e.preventDefault();
+
+        pressedKeys.delete(scanCode);
 
         let flags = 0x8000; // KBDFLAGS_RELEASE
         if (scanCode > 0xFF) {

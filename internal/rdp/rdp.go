@@ -7,7 +7,12 @@ package rdp
 #include <stdlib.h>
 
 extern int rdp_connect(int sessionID, const char* hostname, int port,
-                       const char* username, const char* password, int width, int height);
+                       const char* username, const char* password, int width, int height,
+                       const char* program);
+extern void rdp_send_mouse(int sessionID, int flags, int x, int y);
+extern void rdp_send_key(int sessionID, int flags, int code);
+extern void rdp_send_unicode(int sessionID, int code);
+extern void rdp_disconnect_session(int sessionID);
 */
 import "C"
 
@@ -25,13 +30,12 @@ type BitmapUpdate struct {
 
 // Session represents an active RDP connection
 type Session struct {
-	ID       int
-	Width    int
-	Height   int
-	Updates  chan BitmapUpdate
-	Ready    chan struct{}
-	Done     chan struct{}
-	mu       sync.Mutex
+	ID      int
+	Width   int
+	Height  int
+	Updates chan BitmapUpdate
+	Ready   chan struct{}
+	Done    chan struct{}
 }
 
 var (
@@ -69,15 +73,18 @@ func removeSession(id int) {
 }
 
 // Connect starts the RDP connection (blocks until disconnected)
-func (s *Session) Connect(hostname string, port int, username, password string, width, height int) error {
+// If program is non-empty, launches in RemoteApp mode showing only that application.
+func (s *Session) Connect(hostname string, port int, username, password string, width, height int, program string) error {
 	cHost := C.CString(hostname)
 	defer C.free(unsafe.Pointer(cHost))
 	cUser := C.CString(username)
 	defer C.free(unsafe.Pointer(cUser))
 	cPass := C.CString(password)
 	defer C.free(unsafe.Pointer(cPass))
+	cProg := C.CString(program)
+	defer C.free(unsafe.Pointer(cProg))
 
-	result := C.rdp_connect(C.int(s.ID), cHost, C.int(port), cUser, cPass, C.int(width), C.int(height))
+	result := C.rdp_connect(C.int(s.ID), cHost, C.int(port), cUser, cPass, C.int(width), C.int(height), cProg)
 
 	removeSession(s.ID)
 	close(s.Done)
@@ -86,6 +93,26 @@ func (s *Session) Connect(hostname string, port int, username, password string, 
 		return fmt.Errorf("rdp_connect failed with code %d", result)
 	}
 	return nil
+}
+
+// SendMouse sends a mouse event to the RDP session
+func (s *Session) SendMouse(flags, x, y int) {
+	C.rdp_send_mouse(C.int(s.ID), C.int(flags), C.int(x), C.int(y))
+}
+
+// SendKey sends a keyboard event to the RDP session
+func (s *Session) SendKey(flags, code int) {
+	C.rdp_send_key(C.int(s.ID), C.int(flags), C.int(code))
+}
+
+// SendUnicode sends a unicode character (key down + up) to the RDP session
+func (s *Session) SendUnicode(code int) {
+	C.rdp_send_unicode(C.int(s.ID), C.int(code))
+}
+
+// Disconnect terminates the RDP session
+func (s *Session) Disconnect() {
+	C.rdp_disconnect_session(C.int(s.ID))
 }
 
 // Go callbacks called from C
@@ -97,7 +124,6 @@ func goOnBitmapUpdate(sessionID C.int, x, y, w, h C.int, data unsafe.Pointer, st
 		return
 	}
 
-	// Copy the bitmap data so C can free it
 	buf := make([]byte, int(size))
 	copy(buf, unsafe.Slice((*byte)(data), int(size)))
 

@@ -10,7 +10,6 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
-#include <freerdp/client/cmdline.h>
 #include <freerdp/channels/channels.h>
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
@@ -20,6 +19,34 @@ extern void goOnBitmapUpdate(int sessionID, int x, int y, int w, int h,
                              void* data, int stride, int size);
 extern void goOnReady(int sessionID, int width, int height);
 extern void goOnDisconnect(int sessionID);
+
+// Session instance tracking (up to 256 concurrent sessions)
+#define MAX_SESSIONS 256
+static freerdp* session_instances[MAX_SESSIONS];
+static pthread_mutex_t session_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void register_session(int id, freerdp* instance) {
+    pthread_mutex_lock(&session_lock);
+    if (id > 0 && id < MAX_SESSIONS)
+        session_instances[id] = instance;
+    pthread_mutex_unlock(&session_lock);
+}
+
+static void unregister_session(int id) {
+    pthread_mutex_lock(&session_lock);
+    if (id > 0 && id < MAX_SESSIONS)
+        session_instances[id] = NULL;
+    pthread_mutex_unlock(&session_lock);
+}
+
+static freerdp* get_session_instance(int id) {
+    freerdp* inst = NULL;
+    pthread_mutex_lock(&session_lock);
+    if (id > 0 && id < MAX_SESSIONS)
+        inst = session_instances[id];
+    pthread_mutex_unlock(&session_lock);
+    return inst;
+}
 
 // Custom context that holds our session ID
 typedef struct {
@@ -43,12 +70,10 @@ static BOOL wf_end_paint(rdpContext* context) {
     int w = gdi->primary->hdc->hwnd->invalid->w;
     int h = gdi->primary->hdc->hwnd->invalid->h;
 
-    // Calculate the region to send
     int bpp = 4; // BGRA
     int stride = gdi->stride;
     int regionSize = w * h * bpp;
 
-    // Copy the dirty region from the primary buffer
     unsigned char* regionBuf = (unsigned char*)malloc(regionSize);
     if (!regionBuf) return TRUE;
 
@@ -67,12 +92,8 @@ static BOOL wf_end_paint(rdpContext* context) {
 static BOOL wf_pre_connect(freerdp* instance) {
     rdpSettings* settings = instance->context->settings;
 
-    // Use standard RDP graphics pipeline
     if (!freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32))
         return FALSE;
-
-    PubSub_SubscribeChannelConnected(instance->context->pubSub,
-                                      NULL); // Channels handled by gdi_init
 
     return TRUE;
 }
@@ -86,7 +107,6 @@ static BOOL wf_post_connect(freerdp* instance) {
 
     rdpGdi* gdi = context->gdi;
 
-    // Set up paint callbacks
     context->update->BeginPaint = wf_begin_paint;
     context->update->EndPaint = wf_end_paint;
 
@@ -96,6 +116,7 @@ static BOOL wf_post_connect(freerdp* instance) {
 
 static void wf_post_disconnect(freerdp* instance) {
     webifyContext* wfc = (webifyContext*)instance->context;
+    unregister_session(wfc->sessionID);
     goOnDisconnect(wfc->sessionID);
 
     if (instance->context->gdi)
@@ -106,8 +127,7 @@ static DWORD wf_verify_certificate_ex(freerdp* instance, const char* host, UINT1
                                         const char* common_name, const char* subject,
                                         const char* issuer, const char* fingerprint,
                                         DWORD flags) {
-    // Auto-accept certificates (user trusts the target)
-    return 1;
+    return 1; // Auto-accept
 }
 
 static DWORD wf_verify_changed_certificate_ex(freerdp* instance, const char* host, UINT16 port,
@@ -119,13 +139,14 @@ static DWORD wf_verify_changed_certificate_ex(freerdp* instance, const char* hos
 }
 
 static BOOL wf_authenticate(freerdp* instance, char** username, char** password, char** domain) {
-    // Credentials are already set in settings
-    return TRUE;
+    return TRUE; // Credentials already set in settings
 }
 
-// Start an RDP session - called from Go
+// Start an RDP session - called from Go (blocks until disconnected)
+// If program is non-NULL, launch in RemoteApp mode (only that app is visible)
 int rdp_connect(int sessionID, const char* hostname, int port,
-                const char* username, const char* password, int width, int height) {
+                const char* username, const char* password, int width, int height,
+                const char* program) {
     freerdp* instance = freerdp_new();
     if (!instance)
         return -1;
@@ -161,18 +182,28 @@ int rdp_connect(int sessionID, const char* hostname, int port,
                                  PERF_DISABLE_WALLPAPER | PERF_DISABLE_FULLWINDOWDRAG |
                                  PERF_DISABLE_MENUANIMATIONS | PERF_DISABLE_THEMING);
 
-    // Security - try NLA first, fall back
+    // Security - NLA required by server
     freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, TRUE);
 
+    // Launch a specific application as the shell instead of explorer.exe
+    if (program && strlen(program) > 0) {
+        freerdp_settings_set_string(settings, FreeRDP_AlternateShell, program);
+        freerdp_settings_set_string(settings, FreeRDP_ShellWorkingDirectory, "");
+    }
+
+    // Register before connecting so input can be sent once ready
+    register_session(sessionID, instance);
+
     if (!freerdp_connect(instance)) {
+        unregister_session(sessionID);
         freerdp_context_free(instance);
         freerdp_free(instance);
         return -3;
     }
 
-    // Run the event loop in this thread
+    // Event loop
     while (!freerdp_shall_disconnect_context(instance->context)) {
         DWORD nCount = 0;
         HANDLE handles[64] = {0};
@@ -191,24 +222,50 @@ int rdp_connect(int sessionID, const char* hostname, int port,
     }
 
     freerdp_disconnect(instance);
+    unregister_session(sessionID);
     freerdp_context_free(instance);
     freerdp_free(instance);
 
     return 0;
 }
 
-// Send mouse event - called from Go
-void rdp_send_mouse(freerdp* instance, int flags, int x, int y) {
-    if (instance && instance->context && instance->context->input) {
-        freerdp_input_send_mouse_event(instance->context->input,
+// Send mouse event by session ID - called from Go
+void rdp_send_mouse(int sessionID, int flags, int x, int y) {
+    freerdp* inst = get_session_instance(sessionID);
+    if (inst && inst->context && inst->context->input) {
+        freerdp_input_send_mouse_event(inst->context->input,
                                         (UINT16)flags, (UINT16)x, (UINT16)y);
     }
 }
 
-// Send keyboard event - called from Go
-void rdp_send_key(freerdp* instance, int flags, int code) {
-    if (instance && instance->context && instance->context->input) {
-        freerdp_input_send_keyboard_event(instance->context->input,
-                                           (UINT16)flags, (UINT8)code);
+// Send keyboard event by session ID - called from Go
+// flags: from JS (0x0100 = extended, 0x8000 = release)
+// code: scan code (lower 8 bits)
+void rdp_send_key(int sessionID, int flags, int code) {
+    freerdp* inst = get_session_instance(sessionID);
+    if (inst && inst->context && inst->context->input) {
+        BOOL down = !(flags & KBD_FLAGS_RELEASE);
+        UINT32 rdp_scancode = (UINT32)code;
+        if (flags & KBD_FLAGS_EXTENDED)
+            rdp_scancode |= 0x100; // KBDEXT flag in rdp_scancode format
+        freerdp_input_send_keyboard_event_ex(inst->context->input, down, FALSE, rdp_scancode);
+    }
+}
+
+// Send unicode character by session ID - called from Go
+// Used for clipboard paste: sends key-down then key-up for a UTF-16 code point
+void rdp_send_unicode(int sessionID, int code) {
+    freerdp* inst = get_session_instance(sessionID);
+    if (inst && inst->context && inst->context->input) {
+        freerdp_input_send_unicode_keyboard_event(inst->context->input, 0, (UINT16)code);
+        freerdp_input_send_unicode_keyboard_event(inst->context->input, KBD_FLAGS_RELEASE, (UINT16)code);
+    }
+}
+
+// Disconnect a session by ID - called from Go
+void rdp_disconnect_session(int sessionID) {
+    freerdp* inst = get_session_instance(sessionID);
+    if (inst && inst->context) {
+        freerdp_abort_connect_context(inst->context);
     }
 }
